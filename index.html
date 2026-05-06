@@ -4,6 +4,20 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>CalOS – Tu calendario</title>
+
+<!-- ══════════════════════════════════════════════════
+     PASO 1: Pega aquí tu Client ID de Google Cloud
+     ════════════════════════════════════════════════ -->
+<script>
+  const GOOGLE_CLIENT_ID = "996837145245-0nu33ced4kkdesg5gimk33nd8jt2h8sc.apps.googleusercontent.com";
+  const GOOGLE_SCOPES    = "https://www.googleapis.com/auth/calendar";
+</script>
+
+<!-- Google Identity Services (OAuth) -->
+<script src="https://accounts.google.com/gsi/client" async></script>
+<!-- Google API client -->
+<script src="https://apis.google.com/js/api.js" async></script>
+
 <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
 <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
 <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
@@ -49,6 +63,51 @@ const SEED=[
   {id:8,title:"Retrospectiva",dk:fmt(addD(TODAY,12)),h:17,m:0,dur:60,color:"#20b2aa"},
 ];
 
+// ── Google Calendar helpers ──────────────────────────
+async function gcalRequest(path,opts={}){
+  const tok=window._gcToken;
+  if(!tok)throw new Error("No autenticado");
+  const r=await fetch(`https://www.googleapis.com/calendar/v3${path}`,{
+    ...opts,headers:{"Authorization":`Bearer ${tok}`,"Content-Type":"application/json",...(opts.headers||{})}
+  });
+  if(!r.ok)throw new Error(await r.text());
+  return r.json();
+}
+
+async function fetchGcalEvents(monthDate){
+  const y=monthDate.getFullYear(),m=monthDate.getMonth();
+  const tmin=new Date(y,m-1,1).toISOString();
+  const tmax=new Date(y,m+2,0,23,59,59).toISOString();
+  const data=await gcalRequest(`/calendars/primary/events?timeMin=${tmin}&timeMax=${tmax}&singleEvents=true&maxResults=200`);
+  return(data.items||[]).map(ev=>{
+    const start=ev.start.dateTime||ev.start.date;
+    const d=new Date(start);
+    return{id:ev.id,gcId:ev.id,title:ev.summary||"(Sin título)",dk:fmt(d),h:d.getHours(),m:d.getMinutes(),dur:ev.end?.dateTime?Math.round((new Date(ev.end.dateTime)-d)/60000):60,color:COLORS[Math.abs(ev.summary?.charCodeAt(0)||0)%COLORS.length]};
+  });
+}
+
+async function createGcalEvent(title,dk,hour){
+  const start=new Date(`${dk}T${String(hour).padStart(2,'0')}:00:00`);
+  const end=new Date(start.getTime()+60*60000);
+  return gcalRequest("/calendars/primary/events",{method:"POST",body:JSON.stringify({summary:title,start:{dateTime:start.toISOString()},end:{dateTime:end.toISOString()}})});
+}
+
+async function deleteGcalEvent(gcId){
+  const tok=window._gcToken;
+  await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${gcId}`,{method:"DELETE",headers:{"Authorization":`Bearer ${tok}`}});
+}
+
+async function moveGcalEvent(gcId,newDk){
+  const ev=await gcalRequest(`/calendars/primary/events/${gcId}`);
+  const oldStart=new Date(ev.start.dateTime||ev.start.date);
+  const oldEnd=ev.end?.dateTime?new Date(ev.end.dateTime):null;
+  const dur=oldEnd?(oldEnd-oldStart):3600000;
+  const newStart=new Date(`${newDk}T${String(oldStart.getHours()).padStart(2,'0')}:${String(oldStart.getMinutes()).padStart(2,'0')}:00`);
+  const newEnd=new Date(newStart.getTime()+dur);
+  return gcalRequest(`/calendars/primary/events/${gcId}`,{method:"PUT",body:JSON.stringify({...ev,start:{dateTime:newStart.toISOString()},end:{dateTime:newEnd.toISOString()}})});
+}
+// ────────────────────────────────────────────────────
+
 function App(){
   const[view,setView]=useState("month");
   const[cur,setCur]=useState(new Date());
@@ -57,23 +116,68 @@ function App(){
   const[over,setOver]=useState(null);
   const[modal,setModal]=useState(null);
   const[form,setForm]=useState({title:"",hour:9});
-  const[gcPanel,setGcPanel]=useState(false);
   const[gcOk,setGcOk]=useState(false);
-  const[gcId,setGcId]=useState("");
+  const[gcLoading,setGcLoading]=useState(false);
+  const[gcError,setGcError]=useState("");
+
+  // Conectar con Google
+  const connectGoogle=()=>{
+    if(!window.google){setGcError("La librería de Google aún no cargó. Espera un segundo.");return;}
+    const client=google.accounts.oauth2.initTokenClient({
+      client_id:GOOGLE_CLIENT_ID,scope:GOOGLE_SCOPES,
+      callback:async(resp)=>{
+        if(resp.error){setGcError("Error al autenticar: "+resp.error);return;}
+        window._gcToken=resp.access_token;
+        setGcLoading(true);setGcError("");
+        try{const evs=await fetchGcalEvents(cur);setEvents(evs);setGcOk(true);}
+        catch(e){setGcError("Error cargando eventos: "+e.message);}
+        finally{setGcLoading(false);}
+      }
+    });
+    client.requestAccessToken();
+  };
+
+  const reloadEvents=async(month)=>{
+    if(!gcOk)return;
+    try{const evs=await fetchGcalEvents(month);setEvents(evs);}catch(e){console.error(e);}
+  };
 
   const forDk=useCallback(dk=>events.filter(e=>e.dk===dk).sort((a,b)=>a.h*60+a.m-(b.h*60+b.m)),[events]);
-  const nav=dir=>setCur(d=>view==="month"?new Date(d.getFullYear(),d.getMonth()+dir,1):addD(d,dir*7));
+  const nav=dir=>{
+    const next=view==="month"?new Date(cur.getFullYear(),cur.getMonth()+dir,1):addD(cur,dir*7);
+    setCur(next);reloadEvents(next);
+  };
   const onDS=(e,ev)=>{e.stopPropagation();setDrag(ev);e.dataTransfer.effectAllowed="move";};
   const onDO=(e,dk)=>{e.preventDefault();setOver(dk);};
-  const onDrop=(e,dk)=>{e.preventDefault();if(drag&&dk!==drag.dk)setEvents(p=>p.map(x=>x.id===drag.id?{...x,dk}:x));setDrag(null);setOver(null);};
+  const onDrop=async(e,dk)=>{
+    e.preventDefault();
+    if(!drag||dk===drag.dk){setDrag(null);setOver(null);return;}
+    setEvents(p=>p.map(x=>x.id===drag.id?{...x,dk}:x));
+    if(gcOk&&drag.gcId){try{await moveGcalEvent(drag.gcId,dk);}catch(err){console.error("Error moviendo en GCal:",err);}}
+    setDrag(null);setOver(null);
+  };
   const onDE=()=>{setDrag(null);setOver(null);};
   const openCreate=(dk,hour=9)=>{setForm({title:"",hour});setModal({type:"c",dk,hour});};
-  const saveEv=()=>{
+  const saveEv=async()=>{
     if(!form.title.trim())return;
-    setEvents(p=>[...p,{id:Date.now(),title:form.title,dk:modal.dk,h:form.hour,m:0,dur:60,color:COLORS[Math.floor(Math.random()*COLORS.length)]}]);
+    const color=COLORS[Math.floor(Math.random()*COLORS.length)];
+    if(gcOk){
+      try{
+        const created=await createGcalEvent(form.title,modal.dk,form.hour);
+        const d=new Date(created.start.dateTime);
+        setEvents(p=>[...p,{id:created.id,gcId:created.id,title:form.title,dk:fmt(d),h:d.getHours(),m:d.getMinutes(),dur:60,color}]);
+      }catch(e){console.error(e);}
+    }else{
+      setEvents(p=>[...p,{id:Date.now(),title:form.title,dk:modal.dk,h:form.hour,m:0,dur:60,color}]);
+    }
     setModal(null);
   };
-  const delEv=id=>{setEvents(p=>p.filter(e=>e.id!==id));setModal(null);};
+  const delEv=async id=>{
+    const ev=events.find(e=>e.id===id);
+    setEvents(p=>p.filter(e=>e.id!==id));
+    if(gcOk&&ev?.gcId){try{await deleteGcalEvent(ev.gcId);}catch(e){console.error(e);}}
+    setModal(null);
+  };
   const periodLabel=()=>{
     if(view==="month")return`${MONTHS[cur.getMonth()]} ${cur.getFullYear()}`;
     const ws=wkStart(cur),we=addD(ws,6);
@@ -171,36 +275,15 @@ function App(){
         <div style={{background:"#f4f3ef",padding:"3px",borderRadius:"8px",display:"flex",gap:"2px"}}>
           {["month","week"].map(v=>(<button key={v} style={{...btnBase,background:view===v?"#7c6fcd":"transparent",color:view===v?"#fff":"#888",padding:"4px 12px",borderRadius:"6px",fontSize:"11px",fontWeight:700}} onClick={()=>setView(v)}>{v==="month"?"Mes":"Semana"}</button>))}
         </div>
-        <button style={{...btnBase,display:"flex",alignItems:"center",gap:"6px",background:gcOk?"#f0faf5":"#f4f3ef",border:gcOk?"1px solid #2db07a":"1px solid #ddd",color:gcOk?"#2db07a":"#666",padding:"5px 12px",borderRadius:"8px",fontSize:"11px",fontWeight:700}} onClick={()=>setGcPanel(p=>!p)}>
+        {gcLoading&&<span style={{fontSize:"11px",color:"#999",padding:"5px 12px"}}>Cargando…</span>}
+        <button style={{...btnBase,display:"flex",alignItems:"center",gap:"6px",background:gcOk?"#f0faf5":"#f4f3ef",border:gcOk?"1px solid #2db07a":"1px solid #ddd",color:gcOk?"#2db07a":"#666",padding:"5px 12px",borderRadius:"8px",fontSize:"11px",fontWeight:700}} onClick={gcOk?undefined:connectGoogle}>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12.545,10.239v3.821h5.445c-0.712,2.315-2.647,3.972-5.445,3.972c-3.332,0-6.033-2.701-6.033-6.032s2.701-6.032,6.033-6.032c1.498,0,2.866,0.549,3.921,1.453l2.814-2.814C17.503,2.988,15.139,2,12.545,2C7.021,2,2.543,6.477,2.543,12s4.478,10,10.002,10c8.396,0,10.249-7.85,9.426-11.748L12.545,10.239z"/></svg>
           {gcOk?"Conectado":"Conectar Google"}
         </button>
         <button style={{...btnBase,background:"#7c6fcd",color:"#fff",padding:"7px 14px",borderRadius:"8px",fontSize:"11px",fontWeight:800}} onClick={()=>openCreate(tf)}>+ Nuevo</button>
       </div>
 
-      {gcPanel&&(
-        <div style={{background:"#fff",borderBottom:"1px solid #e8e7e0",padding:"14px 20px",display:"flex",gap:"20px",alignItems:"flex-start"}}>
-          <div style={{flex:1}}>
-            <p style={{fontSize:"12px",fontWeight:700,marginBottom:"6px",color:"#1a1a2e"}}>Conectar Google Calendar</p>
-            <p style={{fontSize:"11px",color:"#999",lineHeight:1.75,marginBottom:"10px"}}>
-              1. Ve a <strong style={{color:"#7c6fcd"}}>console.cloud.google.com</strong> → Nuevo proyecto<br/>
-              2. Activa la <strong>Google Calendar API</strong><br/>
-              3. Credenciales → OAuth 2.0 → Aplicación web → copia el Client ID
-            </p>
-            <div style={{display:"flex",gap:"8px"}}>
-              <input value={gcId} onChange={e=>setGcId(e.target.value)} placeholder="xxxxxxxx.apps.googleusercontent.com" style={{flex:1,background:"#f4f3ef",border:`1px solid ${gcId?"#7c6fcd":"#ddd"}`,color:"#1a1a2e",padding:"8px 12px",borderRadius:"8px",fontSize:"11px"}} />
-              <button onClick={()=>{if(gcId.trim()){setGcOk(true);setGcPanel(false);}}} style={{...btnBase,background:"#7c6fcd",color:"#fff",padding:"8px 16px",borderRadius:"8px",fontSize:"11px",fontWeight:700}}>Conectar</button>
-            </div>
-          </div>
-          <div style={{background:"#f4f3ef",borderRadius:"8px",padding:"12px 16px",fontSize:"10px",color:"#aaa",lineHeight:2,flexShrink:0,minWidth:"180px"}}>
-            <div style={{color:"#7c6fcd",fontWeight:700,fontSize:"11px",marginBottom:"4px"}}>Después de conectar</div>
-            <div>✓ Leer eventos reales</div>
-            <div>✓ Crear desde la app</div>
-            <div>✓ Mover con drag &amp; drop</div>
-            <div>✓ Sincronización en tiempo real</div>
-          </div>
-        </div>
-      )}
+      {gcError&&<div style={{background:"#fff5f5",borderBottom:"1px solid #f5c8c8",padding:"8px 20px",fontSize:"11px",color:"#c0392b"}}>{gcError}</div>}
 
       <div style={{flex:1,overflow:"hidden",display:"flex",flexDirection:"column"}}>
         {view==="month"?<MonthView/>:<WeekView/>}
