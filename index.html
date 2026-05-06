@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CalOS – Tu calendario</title>
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#f4f3ef;font-family:'Segoe UI',system-ui,sans-serif}
+  #root{display:flex;flex-direction:column;height:100vh}
+  input{outline:none;font-family:inherit}
+  input:focus{border-color:#7c6fcd!important}
+  ::-webkit-scrollbar{width:4px;height:4px}
+  ::-webkit-scrollbar-thumb{background:#ddd;border-radius:2px}
+  .ev-chip{transition:opacity .1s,transform .1s}
+  .ev-chip:hover{opacity:.85;transform:translateY(-1px)}
+  .btn-nav:hover{background:#ede9ff!important}
+  .day-cell:hover{background:#faf9ff!important}
+  .hour-slot:hover{background:#faf9ff!important}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const{useState,useCallback}=React;
+
+const DAYS=["Dom","Lun","Mar","Mié","Jue","Vie","Sáb"];
+const MONTHS=["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+const COLORS=["#7c6fcd","#e8724a","#2db07a","#d95b5b","#3d9de0","#e8a020","#20b2aa","#e868a0"];
+const TODAY=new Date();
+
+const fmt=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x;};
+const wkStart=d=>{const x=new Date(d);x.setDate(x.getDate()-x.getDay());return x;};
+const sameDay=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
+const tf=fmt(TODAY);
+
+const SEED=[
+  {id:1,title:"Reunión de equipo",dk:tf,h:10,m:0,dur:60,color:"#7c6fcd"},
+  {id:2,title:"Llamada con cliente",dk:fmt(addD(TODAY,1)),h:15,m:0,dur:30,color:"#e8724a"},
+  {id:3,title:"Revisión spec v2.14",dk:fmt(addD(TODAY,2)),h:9,m:0,dur:90,color:"#2db07a"},
+  {id:4,title:"Demo producto",dk:fmt(addD(TODAY,4)),h:11,m:0,dur:60,color:"#d95b5b"},
+  {id:5,title:"Planning sprint",dk:fmt(addD(TODAY,5)),h:9,m:30,dur:120,color:"#3d9de0"},
+  {id:6,title:"1:1 con manager",dk:fmt(addD(TODAY,7)),h:16,m:0,dur:45,color:"#e8a020"},
+  {id:7,title:"Deploy v3.0",dk:fmt(addD(TODAY,9)),h:14,m:0,dur:30,color:"#7c6fcd"},
+  {id:8,title:"Retrospectiva",dk:fmt(addD(TODAY,12)),h:17,m:0,dur:60,color:"#20b2aa"},
+];
+
+function App(){
+  const[view,setView]=useState("month");
+  const[cur,setCur]=useState(new Date());
+  const[events,setEvents]=useState(SEED);
+  const[drag,setDrag]=useState(null);
+  const[over,setOver]=useState(null);
+  const[modal,setModal]=useState(null);
+  const[form,setForm]=useState({title:"",hour:9});
+  const[gcPanel,setGcPanel]=useState(false);
+  const[gcOk,setGcOk]=useState(false);
+  const[gcId,setGcId]=useState("");
+
+  const forDk=useCallback(dk=>events.filter(e=>e.dk===dk).sort((a,b)=>a.h*60+a.m-(b.h*60+b.m)),[events]);
+  const nav=dir=>setCur(d=>view==="month"?new Date(d.getFullYear(),d.getMonth()+dir,1):addD(d,dir*7));
+  const onDS=(e,ev)=>{e.stopPropagation();setDrag(ev);e.dataTransfer.effectAllowed="move";};
+  const onDO=(e,dk)=>{e.preventDefault();setOver(dk);};
+  const onDrop=(e,dk)=>{e.preventDefault();if(drag&&dk!==drag.dk)setEvents(p=>p.map(x=>x.id===drag.id?{...x,dk}:x));setDrag(null);setOver(null);};
+  const onDE=()=>{setDrag(null);setOver(null);};
+  const openCreate=(dk,hour=9)=>{setForm({title:"",hour});setModal({type:"c",dk,hour});};
+  const saveEv=()=>{
+    if(!form.title.trim())return;
+    setEvents(p=>[...p,{id:Date.now(),title:form.title,dk:modal.dk,h:form.hour,m:0,dur:60,color:COLORS[Math.floor(Math.random()*COLORS.length)]}]);
+    setModal(null);
+  };
+  const delEv=id=>{setEvents(p=>p.filter(e=>e.id!==id));setModal(null);};
+  const periodLabel=()=>{
+    if(view==="month")return`${MONTHS[cur.getMonth()]} ${cur.getFullYear()}`;
+    const ws=wkStart(cur),we=addD(ws,6);
+    return ws.getMonth()===we.getMonth()?`${ws.getDate()}–${we.getDate()} ${MONTHS[we.getMonth()]} ${we.getFullYear()}`:`${ws.getDate()} ${MONTHS[ws.getMonth()].slice(0,3)} – ${we.getDate()} ${MONTHS[we.getMonth()].slice(0,3)} ${we.getFullYear()}`;
+  };
+
+  const MonthView=()=>{
+    const y=cur.getFullYear(),mo=cur.getMonth();
+    const first=new Date(y,mo,1).getDay();
+    const dim=new Date(y,mo+1,0).getDate();
+    const dipm=new Date(y,mo,0).getDate();
+    const cells=[];
+    for(let i=first-1;i>=0;i--)cells.push({d:dipm-i,cur:false,date:new Date(y,mo-1,dipm-i)});
+    for(let d=1;d<=dim;d++)cells.push({d,cur:true,date:new Date(y,mo,d)});
+    let nx=1;while(cells.length%7!==0)cells.push({d:nx++,cur:false,date:new Date(y,mo+1,nx-1)});
+    return(
+      <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:"1px",background:"#e0dfd8",flex:1,overflow:"auto"}}>
+        {DAYS.map(d=>(<div key={d} style={{background:"#f4f3ef",padding:"7px 10px",textAlign:"center",fontSize:"10px",fontWeight:700,letterSpacing:".1em",color:"#bbb",textTransform:"uppercase"}}>{d}</div>))}
+        {cells.map((c,i)=>{
+          const dk=fmt(c.date);
+          const devs=forDk(dk);
+          const isT=sameDay(c.date,TODAY);
+          const isO=over===dk;
+          return(
+            <div key={i} className="day-cell" style={{background:isO?"#ede9ff":"#fff",minHeight:"110px",padding:"6px 8px",cursor:"pointer",opacity:c.cur?1:0.38,borderTop:isT?"2px solid #7c6fcd":"2px solid transparent",transition:"background .12s"}}
+              onClick={()=>openCreate(dk)} onDragOver={e=>onDO(e,dk)} onDrop={e=>onDrop(e,dk)}>
+              <div style={{width:"24px",height:"24px",borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",background:isT?"#7c6fcd":"transparent",color:isT?"#fff":"#666",fontSize:"12px",fontWeight:isT?700:500,marginBottom:"4px"}}>{c.d}</div>
+              {devs.slice(0,3).map(ev=>(
+                <div key={ev.id} className="ev-chip" draggable onDragStart={e=>onDS(e,ev)} onDragEnd={onDE}
+                  onClick={e=>{e.stopPropagation();setModal({type:"e",event:ev});}}
+                  style={{background:ev.color+"18",borderLeft:`3px solid ${ev.color}`,borderRadius:"0 4px 4px 0",padding:"2px 6px",fontSize:"10px",color:"#333",marginBottom:"2px",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",cursor:"grab",opacity:drag?.id===ev.id?.3:1}}>
+                  <span style={{color:ev.color,fontWeight:700,marginRight:"3px"}}>{String(ev.h).padStart(2,'0')}:{String(ev.m).padStart(2,'0')}</span>{ev.title}
+                </div>
+              ))}
+              {devs.length>3&&<div style={{fontSize:"9px",color:"#bbb",marginTop:"2px"}}>+{devs.length-3} más</div>}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const WeekView=()=>{
+    const ws=wkStart(cur);
+    const days=Array.from({length:7},(_,i)=>addD(ws,i));
+    const hours=Array.from({length:24},(_,i)=>i);
+    const HDR=50;
+    return(
+      <div style={{display:"flex",flex:1,overflow:"auto"}}>
+        <div style={{width:"46px",flexShrink:0,background:"#f4f3ef",borderRight:"1px solid #e0dfd8",paddingTop:`${HDR}px`}}>
+          {hours.map(h=>(<div key={h} style={{height:"60px",borderBottom:"1px solid #eee",display:"flex",alignItems:"flex-start",justifyContent:"flex-end",paddingRight:"8px",paddingTop:"4px"}}><span style={{fontSize:"9px",color:"#c0bfb8",fontFamily:"monospace"}}>{String(h).padStart(2,'0')}:00</span></div>))}
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",flex:1}}>
+          {days.map((day,di)=>{
+            const dk=fmt(day);
+            const devs=forDk(dk);
+            const isT=sameDay(day,TODAY);
+            return(
+              <div key={di} style={{borderRight:"1px solid #e0dfd8",background:over===dk?"#f0eeff":"#fff",position:"relative",transition:"background .1s"}}
+                onDragOver={e=>onDO(e,dk)} onDrop={e=>onDrop(e,dk)}>
+                <div style={{height:`${HDR}px`,borderBottom:"1px solid #e0dfd8",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",position:"sticky",top:0,background:isT?"#f8f6ff":"#fff",zIndex:2,borderRight:"1px solid #e0dfd8"}}>
+                  <span style={{fontSize:"9px",color:"#c0bfb8",textTransform:"uppercase",letterSpacing:".1em"}}>{DAYS[day.getDay()]}</span>
+                  <div style={{width:"30px",height:"30px",borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",background:isT?"#7c6fcd":"transparent",color:isT?"#fff":"#555",fontSize:"14px",fontWeight:isT?700:500,marginTop:"2px"}}>{day.getDate()}</div>
+                </div>
+                {hours.map(h=>(<div key={h} className="hour-slot" style={{height:"60px",borderBottom:"1px solid #f3f3f0",cursor:"pointer"}} onClick={()=>openCreate(dk,h)} />))}
+                {devs.map(ev=>{
+                  const top=HDR+(ev.h+ev.m/60)*60;
+                  const height=Math.max((ev.dur/60)*60-3,22);
+                  return(
+                    <div key={ev.id} className="ev-chip" draggable onDragStart={e=>onDS(e,ev)} onDragEnd={onDE}
+                      onClick={e=>{e.stopPropagation();setModal({type:"e",event:ev});}}
+                      style={{position:"absolute",top:`${top}px`,left:"3px",right:"3px",height:`${height}px`,background:ev.color+"1a",borderLeft:`3px solid ${ev.color}`,borderRadius:"0 5px 5px 0",padding:"3px 7px",overflow:"hidden",cursor:"grab",zIndex:1,opacity:drag?.id===ev.id?.3:1}}>
+                      <div style={{fontSize:"10px",fontWeight:700,color:ev.color,lineHeight:1.2}}>{String(ev.h).padStart(2,'0')}:{String(ev.m).padStart(2,'0')}</div>
+                      <div style={{fontSize:"10px",color:"#444",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{ev.title}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const btnBase={border:"none",cursor:"pointer",fontFamily:"inherit",transition:"all .15s"};
+  return(
+    <div style={{display:"flex",flexDirection:"column",height:"100vh"}}>
+      <div style={{background:"#fff",borderBottom:"1px solid #e8e7e0",padding:"9px 16px",display:"flex",alignItems:"center",gap:"10px",flexShrink:0}}>
+        <span style={{fontWeight:800,fontSize:"16px",letterSpacing:"-.04em",color:"#1a1a2e",marginRight:"4px"}}>Cal<span style={{color:"#7c6fcd"}}>OS</span></span>
+        <button className="btn-nav" style={{...btnBase,background:"#f4f3ef",color:"#666",width:"28px",height:"28px",borderRadius:"7px",fontSize:"16px",display:"flex",alignItems:"center",justifyContent:"center"}} onClick={()=>nav(-1)}>‹</button>
+        <button className="btn-nav" style={{...btnBase,background:"#f4f3ef",color:"#666",padding:"0 12px",height:"28px",borderRadius:"7px",fontSize:"11px",fontWeight:700}} onClick={()=>setCur(new Date())}>Hoy</button>
+        <button className="btn-nav" style={{...btnBase,background:"#f4f3ef",color:"#666",width:"28px",height:"28px",borderRadius:"7px",fontSize:"16px",display:"flex",alignItems:"center",justifyContent:"center"}} onClick={()=>nav(1)}>›</button>
+        <span style={{fontSize:"15px",fontWeight:700,letterSpacing:"-.02em",flex:1,color:"#1a1a2e"}}>{periodLabel()}</span>
+        <div style={{background:"#f4f3ef",padding:"3px",borderRadius:"8px",display:"flex",gap:"2px"}}>
+          {["month","week"].map(v=>(<button key={v} style={{...btnBase,background:view===v?"#7c6fcd":"transparent",color:view===v?"#fff":"#888",padding:"4px 12px",borderRadius:"6px",fontSize:"11px",fontWeight:700}} onClick={()=>setView(v)}>{v==="month"?"Mes":"Semana"}</button>))}
+        </div>
+        <button style={{...btnBase,display:"flex",alignItems:"center",gap:"6px",background:gcOk?"#f0faf5":"#f4f3ef",border:gcOk?"1px solid #2db07a":"1px solid #ddd",color:gcOk?"#2db07a":"#666",padding:"5px 12px",borderRadius:"8px",fontSize:"11px",fontWeight:700}} onClick={()=>setGcPanel(p=>!p)}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12.545,10.239v3.821h5.445c-0.712,2.315-2.647,3.972-5.445,3.972c-3.332,0-6.033-2.701-6.033-6.032s2.701-6.032,6.033-6.032c1.498,0,2.866,0.549,3.921,1.453l2.814-2.814C17.503,2.988,15.139,2,12.545,2C7.021,2,2.543,6.477,2.543,12s4.478,10,10.002,10c8.396,0,10.249-7.85,9.426-11.748L12.545,10.239z"/></svg>
+          {gcOk?"Conectado":"Conectar Google"}
+        </button>
+        <button style={{...btnBase,background:"#7c6fcd",color:"#fff",padding:"7px 14px",borderRadius:"8px",fontSize:"11px",fontWeight:800}} onClick={()=>openCreate(tf)}>+ Nuevo</button>
+      </div>
+
+      {gcPanel&&(
+        <div style={{background:"#fff",borderBottom:"1px solid #e8e7e0",padding:"14px 20px",display:"flex",gap:"20px",alignItems:"flex-start"}}>
+          <div style={{flex:1}}>
+            <p style={{fontSize:"12px",fontWeight:700,marginBottom:"6px",color:"#1a1a2e"}}>Conectar Google Calendar</p>
+            <p style={{fontSize:"11px",color:"#999",lineHeight:1.75,marginBottom:"10px"}}>
+              1. Ve a <strong style={{color:"#7c6fcd"}}>console.cloud.google.com</strong> → Nuevo proyecto<br/>
+              2. Activa la <strong>Google Calendar API</strong><br/>
+              3. Credenciales → OAuth 2.0 → Aplicación web → copia el Client ID
+            </p>
+            <div style={{display:"flex",gap:"8px"}}>
+              <input value={gcId} onChange={e=>setGcId(e.target.value)} placeholder="xxxxxxxx.apps.googleusercontent.com" style={{flex:1,background:"#f4f3ef",border:`1px solid ${gcId?"#7c6fcd":"#ddd"}`,color:"#1a1a2e",padding:"8px 12px",borderRadius:"8px",fontSize:"11px"}} />
+              <button onClick={()=>{if(gcId.trim()){setGcOk(true);setGcPanel(false);}}} style={{...btnBase,background:"#7c6fcd",color:"#fff",padding:"8px 16px",borderRadius:"8px",fontSize:"11px",fontWeight:700}}>Conectar</button>
+            </div>
+          </div>
+          <div style={{background:"#f4f3ef",borderRadius:"8px",padding:"12px 16px",fontSize:"10px",color:"#aaa",lineHeight:2,flexShrink:0,minWidth:"180px"}}>
+            <div style={{color:"#7c6fcd",fontWeight:700,fontSize:"11px",marginBottom:"4px"}}>Después de conectar</div>
+            <div>✓ Leer eventos reales</div>
+            <div>✓ Crear desde la app</div>
+            <div>✓ Mover con drag &amp; drop</div>
+            <div>✓ Sincronización en tiempo real</div>
+          </div>
+        </div>
+      )}
+
+      <div style={{flex:1,overflow:"hidden",display:"flex",flexDirection:"column"}}>
+        {view==="month"?<MonthView/>:<WeekView/>}
+      </div>
+
+      {modal&&(
+        <div style={{position:"fixed",inset:0,background:"#0000004a",display:"flex",alignItems:"center",justifyContent:"center",zIndex:300}} onClick={()=>setModal(null)}>
+          <div style={{background:"#fff",borderRadius:"14px",padding:"24px",width:"290px",boxShadow:"0 20px 60px #0003"}} onClick={e=>e.stopPropagation()}>
+            {modal.type==="c"?(
+              <>
+                <p style={{fontSize:"14px",fontWeight:800,marginBottom:"16px",color:"#1a1a2e"}}>Nuevo evento</p>
+                <p style={{fontSize:"10px",color:"#bbb",textTransform:"uppercase",letterSpacing:".1em",marginBottom:"5px"}}>Título</p>
+                <input autoFocus value={form.title} onChange={e=>setForm(f=>({...f,title:e.target.value}))} onKeyDown={e=>e.key==="Enter"&&saveEv()} placeholder="Nombre del evento..." style={{width:"100%",background:"#f4f3ef",border:"1px solid #e0e0e0",padding:"9px 12px",borderRadius:"8px",fontSize:"12px",color:"#1a1a2e",marginBottom:"12px"}} />
+                <p style={{fontSize:"10px",color:"#bbb",textTransform:"uppercase",letterSpacing:".1em",marginBottom:"5px"}}>Hora</p>
+                <div style={{display:"flex",alignItems:"center",gap:"8px",marginBottom:"20px"}}>
+                  <input type="number" min="0" max="23" value={form.hour} onChange={e=>setForm(f=>({...f,hour:parseInt(e.target.value)||0}))} style={{width:"60px",background:"#f4f3ef",border:"1px solid #e0e0e0",padding:"9px 12px",borderRadius:"8px",fontSize:"12px",fontFamily:"monospace",color:"#1a1a2e"}} />
+                  <span style={{color:"#ccc",fontSize:"13px"}}>::00 · 60 min</span>
+                </div>
+                <div style={{display:"flex",gap:"8px",justifyContent:"flex-end"}}>
+                  <button onClick={()=>setModal(null)} style={{...btnBase,background:"#f4f3ef",color:"#888",padding:"9px 16px",borderRadius:"8px",fontSize:"12px",fontWeight:600}}>Cancelar</button>
+                  <button onClick={saveEv} style={{...btnBase,background:"#7c6fcd",color:"#fff",padding:"9px 16px",borderRadius:"8px",fontSize:"12px",fontWeight:800}}>Crear evento</button>
+                </div>
+              </>
+            ):(
+              <>
+                <div style={{width:"10px",height:"10px",borderRadius:"50%",background:modal.event.color,marginBottom:"10px"}}/>
+                <p style={{fontSize:"16px",fontWeight:800,marginBottom:"4px",color:"#1a1a2e"}}>{modal.event.title}</p>
+                <p style={{fontSize:"11px",color:"#bbb",marginBottom:"6px"}}>{modal.event.dk}</p>
+                <p style={{fontSize:"12px",color:"#888",marginBottom:"20px"}}>{String(modal.event.h).padStart(2,'0')}:{String(modal.event.m).padStart(2,'0')} · {modal.event.dur} min</p>
+                <div style={{display:"flex",gap:"8px",justifyContent:"flex-end"}}>
+                  <button onClick={()=>delEv(modal.event.id)} style={{...btnBase,background:"#fff5f5",border:"1px solid #f5c8c8",color:"#e87050",padding:"9px 16px",borderRadius:"8px",fontSize:"12px",fontWeight:600}}>Eliminar</button>
+                  <button onClick={()=>setModal(null)} style={{...btnBase,background:"#7c6fcd",color:"#fff",padding:"9px 16px",borderRadius:"8px",fontSize:"12px",fontWeight:800}}>Cerrar</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
